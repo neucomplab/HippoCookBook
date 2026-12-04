@@ -14,38 +14,75 @@ function [stats,h] = groupStats(y,group,varargin)
 % <optional>
 %    'color'        M x 3, RGB code for groups.
 %    'doPlot'       Default True.
-%    'inAxis'       Plot in an arealdy open axis, without statistical summary (default false)
+%    'inAxis'       Plot in an already open axis (no new figure). Default false
 %    'orientation'  horizontal or vertical (default)
 %    'style'        edge or face (default)
 %    'showOutliers' true or false (default)
-%    'labelSummary' true (default) or false
-%    'sigStar'      Add significance stars, default true
+%    'labelSummary' Write normality/ANOVA/KW summary as x label. Default true
+%    'sigStar'      Add significance stars (post hoc p < .05), default true.
+%                       Stars are placed with the current y limits: set
+%                       ylim before calling groupStats if axes will be
+%                       linked or changed afterwards.
 %    'sigStarTest'  Stats test used for significance stars, by default 'KW'
-%       (other option: 'anova')
-%    'plotType'     Default 'boxplot', 'barSEM', 'barStd', 'BoxLinesSEM',
-%                       'BoxLinesStd','dispersionStd', 'fillStd', 'fillSEM'
-%                        'medianBall', 'violinPlot','meanBall'
+%                       (other option: 'anova')
+%    'posthoc_test' Critical value type for multcompare. Default 'tukey-kramer'
+%                       (others: 'bonferroni', 'dunn-sidak', 'scheffe'...)
+%    'plotType'     Default 'boxplot'. Others:
+%                       'roundPlot'     dots + IQR bar + center marker (mean or median, see centerStat)
+%                       'symRoundPlot'  as roundPlot, median, symlog y axis
+%                       'onlyData'      dots + median line
+%                       'violinPlot'
+%                       'medianBall'    median +- IQR, connected
+%                       'meanBall'      mean +- SEM, connected
+%                       'meanBallCI95'  mean +- 95% CI, connected
+%                       'barSEM', 'barStd', 'BoxLinesSEM', 'BoxLinesStd',
+%                       'dispersionStd', 'fillStd', 'fillSEM'
+%    'centerStat'   Center marker in roundPlot: 'mean' (default) or 'median'
 %    'plotData'     Plot data points, default false.
 %    'plotConnectors' Default, false
-%    'repeatedMeasures' Default, false
+%    'repeatedMeasures' Paired/repeated observations (same n per group, same
+%                       order). Paired tests (Wilcoxon signed-rank, paired
+%                       t-test, repeated ANOVA, Friedman) only run when true.
+%                       Default, false
 %    'dataColor'    For data points and lines, Default [.7 .7 .7];
 %    'dataSize'     For data points, Default 3
-%    'cloudColor'   For data plots, Default [1 1 1];   
-%    'dataAlpha'    For data points and lines, Default .5;
+%    'cloudColor'   For data plots, Default [0 0 0];
+%    'dataAlpha'    For data points and lines, Default .25;
+%    'jitterSeed'   Seed for the horizontal jitter of data points, so the
+%                       figure is the same in every run. [] uses the global
+%                       random generator (old behaviour). Default 0
 %    'posOffset'    When 'inAxis', it adds an offset to the group numbers.
 %                       Default 0
-%    'fillAlpha'   Default .3
+%    'fillAlpha'   Default .5
 %    'FaceEdge'    1 for face, 0 for edge. Default, all 1
 %    'x_position'  Specify x position of groups, by default 1:n
+%    'roundPlotSize' Size of the center marker. Default 10
 %    'roundPlotCenterColor' Center color for medianBall, meanBall, and
 %                   roundplots
-%    ' isCircular' 1 for circular statistics. Default false.
-% 
-% OUTPUS
-%    'stats'    Structure containing the statistical test results.
-%    .
-%    .
+%    'isCircular'  1 for circular statistics. Default false.
+%    'verbose'     Print descriptives and post hoc tables. Default false
+%
+% OUTPUTS
+%    'stats'    Structure with the results:
+%       .descriptive        mean, median, std, SEM, q25, q75, N per group
+%       .normality          Lilliefors test per group and on all residuals
+%                               (field names .kstest kept for compatibility)
+%       .homoscedasticity   Bartlett test (vartestn)
+%       .oneSample          signrank and t-test against 0, per group
+%       .anova / .kruskalWallis  (or .r_anova / .friedman if repeatedMeasures),
+%                               with .posthoc.tbl
+%       .mannWhitney_U, .tTest   if two groups
+%       .wilconxonSignedRank, .pairedtTest   if two groups and repeatedMeasures
+%       .effectSize         anova_eta2, kruskalWallis_eta2H; with two groups
+%                               also cohen_d and rankBiserial_r (> 0: group 1 larger)
+%    'h'        Figure handle (only if a new figure is created)
+%
+% Inf values are treated as NaN. NaN values are removed (except with
+% repeatedMeasures).
+%
 % Manu Valero - BuzsakiLab 2019
+% MV 2026: Lilliefors normality, paired tests only with repeatedMeasures,
+%   fixed t-test outputs, Inf as NaN, effect sizes, jitterSeed, verbose, centerStat
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % Parse options
 p = inputParser;
@@ -74,6 +111,9 @@ addParameter(p,'x_position',[]);
 addParameter(p,'plotConnectors',false,@islogical);
 addParameter(p,'isCircular',false,@islogical);
 addParameter(p,'posthoc_test','tukey-kramer',@ischar);
+addParameter(p,'verbose',false,@islogical);
+addParameter(p,'jitterSeed',0,@(x) isempty(x) || isnumeric(x));
+addParameter(p,'centerStat','mean',@(x) any(strcmpi(x,{'mean','median'})));
 
 parse(p,varargin{:});
 color = p.Results.color;
@@ -101,6 +141,17 @@ roundPlotCenterColor = p.Results.roundPlotCenterColor;
 plotConnectors = p.Results.plotConnectors;
 isCircular = p.Results.isCircular;
 posthoc_test = p.Results.posthoc_test;
+verbose = p.Results.verbose;
+jitterSeed = p.Results.jitterSeed;
+centerStat = p.Results.centerStat;
+
+% random stream for data jitter: fixed seed -> same figure every run,
+% without touching the global random number generator
+if isempty(jitterSeed)
+    rs = RandStream.getGlobalStream;
+else
+    rs = RandStream('twister','Seed',jitterSeed);
+end
 
 % Dealing with inputs
 if size(y,1) < size(y,2)
@@ -151,6 +202,7 @@ else
     error('Input format not recognized.');
 end
 
+y(isinf(y)) = NaN;                                                         % Inf is not a valid value for any test
 if ~repeatedMeasures
     nanid=isnan(y+mean(group,2));
     y(nanid) = [];
@@ -159,7 +211,7 @@ end
 
 if size(group,2) > 1
     if strcmpi(plotType,'BoxLinesSEM') || strcmpi(plotType,'BoxLinesStd')
-        Disp('Plot type no supported. Unsing boxplot instead...');
+        disp('Plot type not supported. Using boxplot instead...');
     end
     sigStarTest = 'anova';
     groupAll = group;
@@ -187,7 +239,7 @@ if isempty(color) && doPlot                                                % col
     color=parula(length(ind));
     if strcmpi(plotType,'fillStd') || strcmpi(plotType,'fillSEM')
         color=jet(20);
-        color = color(randperm(20),:);
+        color = color(randperm(rs,20),:);
         color = color(1,:);
     end
 end
@@ -238,7 +290,7 @@ end
 % DESCRIPTIVE 
 if isCircular == false
     for ii = 1 : size(yC,2)
-        fprintf('%i %8.2f +/- %1.2f \n', ind(ii),nanmean(yC{ii}), nanstd(yC{ii}));
+        if verbose, fprintf('%i %8.2f +/- %1.2f \n', ind(ii),nanmean(yC{ii}), nanstd(yC{ii})); end
         stats.descriptive.groupsIndex(ii) = ind(ii);
         stats.descriptive.mean(ii) =  nanmean(yC{ii});
         stats.descriptive.median(ii) = nanmedian(yC{ii});
@@ -252,7 +304,7 @@ if isCircular == false
     end
 else
     for ii = 1 : size(yC,2)
-        fprintf('%i %8.2f +/- %1.2f \n', ind(ii),circ_mean(yC{ii}), circ_std(yC{ii}));
+        if verbose, fprintf('%i %8.2f +/- %1.2f \n', ind(ii),circ_mean(yC{ii}), circ_std(yC{ii})); end
         stats.descriptive.groupsIndex(ii) = ind(ii);
         stats.descriptive.mean(ii) =  wrapTo2Pi(circ_mean(yC{ii}));
         stats.descriptive.median(ii) = wrapTo2Pi(circ_median(yC{ii}));
@@ -266,27 +318,33 @@ else
     end
 end
     
-% normality
+% normality: Lilliefors test (Kolmogorov-Smirnov with mean and SD estimated
+% from the data). The previous kstest compared raw data with N(0,1).
+HN = nan(1,length(ind)+1); pN = HN; SN = HN;
+warnState = warning('off','stats:lillietest:OutOfRangePLow');
+warning('off','stats:lillietest:OutOfRangePHigh');
+residuals = nan(size(y));
 for ii=1:length(ind)
-    if ~all(isnan(yC{ii}))
-        [HN(ii),pN(ii),SN(ii)]=kstest(yC{ii});
-    else
-        HN = int32(HN);
-        HN(ii) = NaN; pN(ii) = NaN; SN(ii)=NaN;
+    x = yC{ii}(~isnan(yC{ii}));
+    residuals(group==ind(ii)) = y(group==ind(ii)) - mean(x);
+    if numel(x) >= 4 && std(x) > 0
+        [HN(ii),pN(ii),SN(ii)] = lillietest(x);
     end
-    stats.normality.kstest.p(ii) = pN(ii);
-    stats.normality.kstest.h(ii) = HN(ii);
-    stats.normality.kstest.kstats(ii) = SN(ii);
     stats.normality.groupsIndex{ii} = num2str(ind(ii));
 end
-ii = ii + 1;
-[HN(ii),pN(ii),SN(ii)]=kstest(y);
-stats.normality.groupsIndex{ii} = 'all';
-stats.normality.kstest.p(ii) = pN(ii);
-stats.normality.kstest.kstats(ii) = SN(ii);
-stats.normality.isNormal = ~HN;
-stats.normality.test = 'One-sample Kolmogorov-Smirnov test';
-isNorm=~HN(1:ii-1);
+ii = length(ind) + 1;                                                      % all groups: residuals from group means
+x = residuals(~isnan(residuals));
+if numel(x) >= 4 && std(x) > 0
+    [HN(ii),pN(ii),SN(ii)] = lillietest(x);
+end
+warning(warnState);
+stats.normality.groupsIndex{ii} = 'all (residuals)';
+stats.normality.kstest.p = pN;
+stats.normality.kstest.h = HN;
+stats.normality.kstest.kstats = SN;
+stats.normality.isNormal = HN == 0;                                        % NaN (too few data) -> false
+stats.normality.test = 'Lilliefors test (Kolmogorov-Smirnov with estimated mean and SD)';
+isNorm = HN(1:ii-1) == 0;
 
 % homocedasticity
 [pvar,hvar]=vartestn(y,group,'off');
@@ -307,8 +365,8 @@ for ii=1:length(ind)
     stats.oneSample.signrank.signedrank(ii) = statsS.signedrank;
 
     [hT, pT, ~,statsT] = ttest(yC{ii});
-    stats.oneSample.ttest.p(ii) = pS;
-    stats.oneSample.ttest.h(ii) = hS;
+    stats.oneSample.ttest.p(ii) = pT;
+    stats.oneSample.ttest.h(ii) = hT;
     stats.oneSample.ttest.tstat(ii) = statsT.tstat;
     stats.oneSample.ttest.df(ii) = statsT.df;
     stats.oneSample.ttest.sd(ii) = statsT.sd;
@@ -370,8 +428,16 @@ if length(yC) == 2
     stats.mannWhitney_U.h = h2;
     stats.mannWhitney_U.stats = stats2;
 
-    % Wilcoxon signed rank test for paired observation
-    if length(yC{1})==length(yC{2})
+    % two-sample t-test.
+    [h2,p2,ci2,stats2] = ttest2(yC{1},yC{2});
+    stats.tTest.p = p2;
+    stats.tTest.h = h2;
+    stats.tTest.stats = stats2;
+    stats.tTest.ci = ci2;
+
+    % paired tests, only when the observations are paired
+    if repeatedMeasures && length(yC{1})==length(yC{2})
+        % Wilcoxon signed rank test for paired observation
         [p2,h2,stats2] = signrank(yC{1},yC{2});
         stats.wilconxonSignedRank.p = p2;
         stats.wilconxonSignedRank.h = h2;
@@ -384,39 +450,32 @@ if length(yC) == 2
         stats.pairedtTest.h = h2;
         stats.pairedtTest.stats = stats2;
         stats.pairedtTest.ci = ci2;
-    end
-
-    % two-sample t-test.
-    [h2,p2,ci2,stats2] = ttest2(yC{1},yC{2});
-    stats.tTest.p = p2;
-    stats.tTest.h = h2;
-    stats.tTest.stats = stats2;
-    stats.tTest.ci = ci2;
-
-    if length(yC{1})==length(yC{2})
-        % Wilcoxon signed rank test for paired observation
-        [p2,h2,stats2] = signrank(yC{1},yC{2});
-        stats.wilconxonSignedRank.p = p2;
-        stats.wilconxonSignedRank.h = h2;
-        stats.wilconxonSignedRank.stats = stats2;
-        stats.wilconxonSignedRank.testName = 'Wilcoxon paired signed-rank test';
-
-        % paired-sample t-test.
-        [p2,h2,ci2,stats2] = ttest(yC{1},yC{2});
-        stats.pairedtTest.p = p2;
-        stats.pairedtTest.h = h2;
-        stats.pairedtTest.stats = stats2;
-        stats.pairedtTest.ci = ci2;
     else
         stats.wilconxonSignedRank.p = NaN;
         stats.wilconxonSignedRank.h = NaN;
         stats.wilconxonSignedRank.stats = NaN;
-        stats.wilconxonSignedRank.testName = 'Not possible to run wilcoxon paired signed-rank test';
+        stats.wilconxonSignedRank.testName = 'Not run: groups are not paired (use repeatedMeasures = true)';
 
         stats.pairedtTest.p = NaN;
         stats.pairedtTest.h = NaN;
         stats.pairedtTest.stats = NaN;
         stats.pairedtTest.ci = NaN;
+    end
+end
+
+% effect sizes
+if ~repeatedMeasures && size(groupAll,2) < 2
+    nAll = sum(~isnan(y)); k = length(ind);
+    stats.effectSize.anova_eta2 = tblA{2,2} / tblA{end,2};                 % SS groups / SS total
+    stats.effectSize.kruskalWallis_eta2H = (tblK{2,5} - k + 1) / (nAll - k); % Tomczak & Tomczak 2014
+    if length(yC) == 2
+        x1 = yC{1}(~isnan(yC{1})); x2 = yC{2}(~isnan(yC{2}));
+        n1 = numel(x1); n2 = numel(x2);
+        sPooled = sqrt(((n1-1)*var(x1) + (n2-1)*var(x2)) / (n1+n2-2));
+        stats.effectSize.cohen_d = (mean(x1) - mean(x2)) / sPooled;        % > 0: group 1 larger
+        r = tiedrank([x1; x2]);
+        U1 = sum(r(1:n1)) - n1*(n1+1)/2;
+        stats.effectSize.rankBiserial_r = 2*U1/(n1*n2) - 1;                % > 0: group 1 larger
     end
 end
 
@@ -520,7 +579,7 @@ if doPlot
             s1 = stats.descriptive.q25(ii);
             s2 = stats.descriptive.q75(ii);
             if plotData
-                posData = randn(length(find(group==ind(ii))),1)/10; 
+                posData = randn(rs,length(find(group==ind(ii))),1)/10; 
                 posData((posData)>0.3) = posData((posData)>0.3)/2;
                 posData((posData)<-0.3) = posData((posData)<-0.3)/2;
                 plot(pos(ii)+ posData, y(group==ind(ii)),'o','color',[1 1 1],...
@@ -543,11 +602,11 @@ if doPlot
         hold on
         % plot([.5 max(pos)+.5],[0 0],'color',[.7 .7 .7]);
         for ii = 1:length(ind) 
-            m = stats.descriptive.mean(ii);
+            m = stats.descriptive.(lower(centerStat))(ii);    % 'mean' (default) or 'median'
             s1 = stats.descriptive.q25(ii);
             s2 = stats.descriptive.q75(ii);
             if plotData && ~plotConnectors
-                posData = randn(length(find(group==ind(ii))),1)/10; 
+                posData = randn(rs,length(find(group==ind(ii))),1)/10; 
                 posData((posData)>0.3) = posData((posData)>0.3)/2;
                 posData((posData)<-0.3) = posData((posData)<-0.3)/2;
                 plot(pos(ii)+ posData, y(group==ind(ii)),'o','color',[1 1 1],...
@@ -562,7 +621,7 @@ if doPlot
             plot(pos(ii)-0.1, m,'o','MarkerFaceColor',roundPlotCenterColor(ii,:),'MarkerEdgeColor',color(ii,:),'MarkerSize',roundPlotSize);
         end
         if plotConnectors
-            posData = randn(ySize(1),1)/10;
+            posData = randn(rs,ySize(1),1)/10;
             posData((posData)>0.3) = posData((posData)>0.3)/2;
             posData((posData)<-0.3) = posData((posData)<-0.3)/2;
             if plotData
@@ -590,7 +649,7 @@ if doPlot
         hold on
         % plot([.5 max(pos)+.5],[0 0],'color',[.7 .7 .7]);
         for ii = 1:length(ind) 
-            posData = randn(length(find(group==ind(ii))),1)/10; 
+            posData = randn(rs,length(find(group==ind(ii))),1)/10; 
                 posData((posData)>0.3) = posData((posData)>0.3)/2;
                 posData((posData)<-0.3) = posData((posData)<-0.3)/2;
                 plot(pos(ii)+ posData, y(group==ind(ii)),'o','color',[1 1 1],...
@@ -695,7 +754,7 @@ if doPlot
         if plotData
             hold on
             for ii = 1:length(ind) 
-               plot(pos(ii)*ones(length(find(group==ind(ii))),1)+rand(length(find(group==ind(ii))),1)/2-.25, y(group==ind(ii)),'o',...
+               plot(pos(ii)*ones(length(find(group==ind(ii))),1)+rand(rs,length(find(group==ind(ii))),1)/2-.25, y(group==ind(ii)),'o',...
                    'MarkerSize',dataSize,'MarkerEdgeColor','none','MarkerFaceColor',cloudColor);
             end
         end
@@ -719,7 +778,7 @@ if doPlot
             end
             
             if plotData
-               plot(pos(ii)*ones(length(find(group==ind(ii))),1)+rand(length(find(group==ind(ii))),1)/2-.25, y(group==ind(ii)),'o',...
+               plot(pos(ii)*ones(length(find(group==ind(ii))),1)+rand(rs,length(find(group==ind(ii))),1)/2-.25, y(group==ind(ii)),'o',...
                    'MarkerSize',dataSize,'MarkerEdgeColor','none','MarkerFaceColor','k');
             end
         end
@@ -761,7 +820,7 @@ if doPlot
         repet = repmat((1:length(find(group == min(group))))',length(ind),1);
         % c_rep = jet(length(unique(repet)));
         for ii = 1:length(unique(repet))
-            pp = plot(pos + (rand(size(pos))-.5)/5,y(repet==ii),'color',dataColor);
+            pp = plot(pos + (rand(rs,size(pos))-.5)/5,y(repet==ii),'color',dataColor);
             pp.Color(:,4) = dataAlpha;
         end
         xlim([.5 max(pos)+.5]);
@@ -777,7 +836,7 @@ if doPlot
                 [m-s m-s m+s m+s m-s],color(ii,:),'faceAlpha',.3,'lineStyle','none');
             plot([pos(ii)-wing pos(ii)+wing],ones(1,2)*m,'Color',[1 1 1]); % mean
             if plotData
-                plot(pos(ii)*ones(length(find(group==ind(ii))),1)+rand(length(find(group==ind(ii))),1)/2-.25, y(group==ind(ii)),'o',...
+                plot(pos(ii)*ones(length(find(group==ind(ii))),1)+rand(rs,length(find(group==ind(ii))),1)/2-.25, y(group==ind(ii)),'o',...
                        'MarkerSize',dataSize,'MarkerEdgeColor','none','MarkerFaceColor','k');
             end
         end
@@ -804,7 +863,7 @@ if doPlot
         
         if plotData
             for ii = 1:length(ind) 
-                plot(pos(ii)*ones(length(find(group==ind(ii))),1)+(rand(length(find(group==ind(ii))),1) - .5)/10, y(group==ind(ii)),'o',...
+                plot(pos(ii)*ones(length(find(group==ind(ii))),1)+(rand(rs,length(find(group==ind(ii))),1) - .5)/10, y(group==ind(ii)),'o',...
                 'MarkerSize',dataSize,'MarkerEdgeColor','none','MarkerFaceColor',dataColor);
             end
         end
@@ -863,9 +922,18 @@ if doPlot
     end
 end
 
-disp('ANOVA pairwise comparison ');
-try disp(anph); end
-disp('KK pairwise comparison ');
-try disp(kkph); end
+if verbose
+    disp('ANOVA pairwise comparison ');
+    try disp(anph); end
+    disp('KK pairwise comparison ');
+    try disp(kkph); end
+end
 
+end
+
+function [xfill, yfill] = fillformat(x, m, s)
+% Polygon for a shaded band m +- s along x (used by 'fillStd' and 'fillSEM')
+x = x(:)'; m = m(:)'; s = s(:)';
+xfill = [x fliplr(x)];
+yfill = [m+s fliplr(m-s)];
 end
