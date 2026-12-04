@@ -38,6 +38,8 @@ function [stats,h] = groupStats(y,group,varargin)
 %                       'barSEM', 'barStd', 'BoxLinesSEM', 'BoxLinesStd',
 %                       'dispersionStd', 'fillStd', 'fillSEM'
 %    'centerStat'   Center marker in roundPlot: 'mean' (default) or 'median'
+%    'centerLine'   roundPlot: line joining the center markers (same
+%                       statistic as centerStat). Default false
 %    'plotData'     Plot data points, default false.
 %    'plotConnectors' Default, false
 %    'repeatedMeasures' Paired/repeated observations (same n per group, same
@@ -114,6 +116,7 @@ addParameter(p,'posthoc_test','tukey-kramer',@ischar);
 addParameter(p,'verbose',false,@islogical);
 addParameter(p,'jitterSeed',0,@(x) isempty(x) || isnumeric(x));
 addParameter(p,'centerStat','mean',@(x) any(strcmpi(x,{'mean','median'})));
+addParameter(p,'centerLine',false,@islogical);
 
 parse(p,varargin{:});
 color = p.Results.color;
@@ -144,6 +147,7 @@ posthoc_test = p.Results.posthoc_test;
 verbose = p.Results.verbose;
 jitterSeed = p.Results.jitterSeed;
 centerStat = p.Results.centerStat;
+centerLine = p.Results.centerLine;
 
 % random stream for data jitter: fixed seed -> same figure every run,
 % without touching the global random number generator
@@ -619,6 +623,9 @@ if doPlot
             plot([pos(ii)-0.1 pos(ii)-0.1], [s1 s2],'-','MarkerFaceColor',color(ii,:),'MarkerEdgeColor',color(ii,:),...
                 'MarkerSize',dataSize,'color',color(ii,:),'LineWidth',2)
             plot(pos(ii)-0.1, m,'o','MarkerFaceColor',roundPlotCenterColor(ii,:),'MarkerEdgeColor',color(ii,:),'MarkerSize',roundPlotSize);
+        end
+        if centerLine
+            plot(pos-0.1, stats.descriptive.(lower(centerStat)), '-', 'color', color(1,:), 'LineWidth', 1);
         end
         if plotConnectors
             posData = randn(rs,ySize(1),1)/10;
