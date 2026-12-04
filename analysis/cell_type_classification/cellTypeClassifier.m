@@ -67,9 +67,21 @@ if isempty(overwrite_cell_metrics)
 end
 
 %% Collect data
+% go to basepath only if files have to be read or saved there: with
+% cell_metrics, thetaMod and ripples_psth given (e.g. a batch of sessions)
+% the current folder is not needed (it may not even exist any more)
+needsFolder = isempty(cell_metrics) || overwrite_cell_metrics || isempty(ripples_psth) || ...
+    (strcmpi(modelType, 'hippocampus5') && isempty(thetaPhaseModulation));
 previousPath = pwd;
-backToPrevious = onCleanup(@() cd(previousPath)); % also on error
-cd(basepath);
+if needsFolder
+    if ~isfolder(basepath)
+        error('Folder %s does not exist (basepath defaults to the current folder).', basepath);
+    end
+    if isfolder(previousPath)
+        backToPrevious = onCleanup(@() cd(previousPath)); % also on error
+    end
+    cd(basepath);
+end
 
 if isempty(cell_metrics)
     cell_metrics = loadCellMetrics;
