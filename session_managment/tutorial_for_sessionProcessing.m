@@ -1,12 +1,16 @@
 %% Tutorial for session processing
 
-% 1% First, transfer files from recording computer to analysis unit (wheter
-%   a computer, NASS or Cloud Share site) by
-%   'updateExpFolder({recordingPC_1, recordingPC_2, etc}, 'analysis unit')',
+% 1% First, import the Open Ephys recordings from the recording computer or SSD
+%   to the subject folder in the analysis unit (computer, NAS...). Recordings
+%   are organized in session folders (one per recording day) by
+%   'importRecordings(inputFolder(s), subjectFolder)'. Use 'dryRun', true to
+%   see the plan first. With inputFolder = subjectFolder, raw Open Ephys
+%   folders already copied there are reorganized in place (files are moved).
+%   Original folders are never deleted: remove them manually after checking.
 %   Example:
 
-updateExpFolder({'V:\data\fCck1', 'Y:\fCck1'},'J:\data\fCck1');
-updateExpFolder_temp({'V:\data\fCck1', 'Y:\fCck1'},'J:\data\fCck1');
+importRecordings('E:\fCck1', 'Z:\unindexedSubjects\fCck1', 'dryRun', true);
+importRecordings('E:\fCck1', 'Z:\unindexedSubjects\fCck1');
 
 % 2% Then, preprocess session (includes artifacts removal, median signal
 %   removal, LFP and Kilosort, and running computeSessionSummary by 'batch_preprocessSession('basepath','sessionBasepath').
