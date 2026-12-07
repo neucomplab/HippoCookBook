@@ -80,12 +80,14 @@ if ~isempty(excluding)
     datay(:,excluding) = [];
 end
 
+% error = errMult * std / sqrt(n), with n = non-NaN values at each x point
+% (so NaN-padded columns, i.e. groups of different size, give the right SE/CI)
 if strcmpi(error, 'ci95')
-        f1 = 1.96/ sqrt(size(datay,2));
-elseif  strcmp(error, 'sd') || strcmp(error, 'std') 
-        f1 = 1;
+        errMult = 1.96; divideByN = true;
+elseif  strcmp(error, 'sd') || strcmp(error, 'std')
+        errMult = 1; divideByN = false;
 elseif  strcmp(error, 'SE')
-        f1 = 1/ sqrt(size(datay,2));
+        errMult = 1; divideByN = true;
 end
 
 if isempty(color)
@@ -123,7 +125,8 @@ if strcmpi(yscale,'circular')
     elseif strcmpi(type, 'median')
         datay_mean = rad2deg(circ_median(datay(noNan,:),[],2));
     end
-    datay_error = rad2deg(circ_std(datay(noNan,:),[],[],2) * f1);
+    f1 = errMult ./ sqrt(sum(~isnan(datay(noNan,:)),2) .^ divideByN);
+    datay_error = rad2deg(circ_std(datay(noNan,:),[],[],2) .* f1);
 
     if ~isempty(normalization_int)
             datay_mean = normalize(datay_mean,'range',normalization_int);
@@ -168,7 +171,8 @@ else
         elseif strcmpi(type, 'median')
             datay_mean = nanmedian(datay(noNan,:),2);
         end
-        datay_error = nanstd(datay(noNan,:),[],2) * f1;
+        f1 = errMult ./ sqrt(sum(~isnan(datay(noNan,:)),2) .^ divideByN);
+        datay_error = nanstd(datay(noNan,:),[],2) .* f1;
 
         if ~isempty(normalization_int)
             datay_mean = normalize(datay_mean,'range',normalization_int);
