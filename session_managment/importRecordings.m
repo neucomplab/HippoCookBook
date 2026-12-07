@@ -39,7 +39,7 @@ function summary = importRecordings(inputFolder, outputFolder, varargin)
 %   text/timestamps/sample_numbers_messages.npy (MessageCenter), continuous.nrs,
 %   tracking / doric / uLED files (if present), and .import_complete when done.
 % A global.xml is created in the subject folder if missing (from any xml in
-% the input folder), so arrangeSessionFolder is not needed.
+% the input folder).
 %
 % NCL 2026. Replaces updateExpFolder_temp (Pablo Abad, NCL 2024) and
 % updateExpFolder (Manu Valero, BuzsakiLab 2019).
