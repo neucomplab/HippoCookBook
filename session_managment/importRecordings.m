@@ -8,6 +8,16 @@ function summary = importRecordings(inputFolder, outputFolder, varargin)
 % Open Ephys recording (experimentN\recordingM) becomes one folder, named
 % with its start time (local time, from sync_messages.txt).
 %
+% Session numbers always follow the date order. A day earlier than existing
+% sessions gets a free number between its neighbours (e.g. sess8 between sess7
+% and sess9); if there is none, its recordings are skipped.
+%
+% Recordings that lost structure.oebin and sync_messages.txt (only
+% continuous.dat left) are also imported. Their start time is taken from the
+% Open Ephys folder name (yyyy-mm-dd_hh-mm-ss), so it is approximate (later
+% recordings of the same folder get +1 s each). They are skipped if an
+% amplifier.dat of the same size is already in that day's session.
+%
 % USAGE
 %   importRecordings(inputFolder, outputFolder)            % copy from an SSD / network drive
 %   importRecordings(subjectFolder, subjectFolder)         % reorganize in place (files are moved)
@@ -25,9 +35,6 @@ function summary = importRecordings(inputFolder, outputFolder, varargin)
 %                       inputFolder and outputFolder are the same folder.
 %   growingCheck    Seconds to wait to detect recordings still being written
 %                       (skipped). 0 to disable. Default 3.
-%   allowOutOfOrder Create a session for a day earlier than existing
-%                       sessions (its number will not follow the date order).
-%                       Default false (the recording is skipped with a warning).
 %
 % OUTPUT
 %   summary         Table with one row per recording found and what was done.
@@ -49,7 +56,6 @@ addParameter(p, 'subjectName', '', @ischar);
 addParameter(p, 'dryRun', false, @islogical);
 addParameter(p, 'move', [], @(x) isempty(x) || islogical(x));
 addParameter(p, 'growingCheck', 3, @isnumeric);
-addParameter(p, 'allowOutOfOrder', false, @islogical);
 parse(p, varargin{:});
 dryRun = p.Results.dryRun;
 
@@ -67,7 +73,7 @@ if isempty(doMove), doMove = any(strcmpi(inputFolder, outputFolder)); end
 if doMove, action = 'move'; actionDone = 'moved'; else, action = 'copy'; actionDone = 'copied'; end
 
 %% 1. Find Open Ephys recordings (experimentN\recordingM folders with structure.oebin)
-recs = struct('source', {}, 'node', {}, 'experiment', {}, 'start', {});
+recs = struct('source', {}, 'node', {}, 'experiment', {}, 'start', {}, 'datOnly', {}, 'streamFolder', {}, 'datBytes', {});
 for ff = 1:numel(inputFolder)
     oebin = dir(fullfile(inputFolder{ff}, '**', 'structure.oebin'));
     for kk = 1:numel(oebin)
@@ -77,6 +83,29 @@ for ff = 1:numel(inputFolder)
         r.node = fileparts(fileparts(r.source));
         r.experiment = str2double(tok{1});
         r.start = recordingStart(r.source);
+        r.datOnly = false; r.streamFolder = ''; r.datBytes = 0;
+        recs(end+1) = r; %#ok<AGROW>
+    end
+    % recordings with only continuous.dat left: start time from the Open Ephys folder name
+    dats = dir(fullfile(inputFolder{ff}, '**', 'continuous', '*', 'continuous.dat'));
+    for kk = 1:numel(dats)
+        recFolder = fileparts(fileparts(dats(kk).folder));
+        tok = regexp(recFolder, '[\\/]experiment(\d+)[\\/]recording\d+$', 'tokens', 'once');
+        if isempty(tok) || isfile(fullfile(recFolder, 'structure.oebin')), continue; end
+        if any(strcmp({recs.source}, recFolder))
+            warning('importRecordings:streams', 'Several continuous.dat in %s; only %s is imported.', recFolder, recs(strcmp({recs.source}, recFolder)).streamFolder);
+            continue
+        end
+        r.source = recFolder;
+        r.node = fileparts(fileparts(recFolder));
+        r.experiment = str2double(tok{1});
+        [~, oeName] = fileparts(fileparts(r.node));
+        if isempty(regexp(oeName, '^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$', 'once'))
+            warning('importRecordings:noTime', 'No structure.oebin/sync_messages.txt and no date in the folder name, skipped: %s', recFolder);
+            continue
+        end
+        r.start = datetime(oeName, 'InputFormat', 'yyyy-MM-dd_HH-mm-ss');
+        r.datOnly = true; r.streamFolder = dats(kk).folder; r.datBytes = dats(kk).bytes;
         recs(end+1) = r; %#ok<AGROW>
     end
 end
@@ -84,8 +113,13 @@ if isempty(recs)
     fprintf('No Open Ephys recordings found in %s\n', strjoin(inputFolder, ', '));
     summary = table(); return
 end
-[~, order] = sort([recs.start]);
-recs = recs(order);
+[~, order] = sort({recs.source}); recs = recs(order);       % same start: experiment/recording order
+[~, order] = sort([recs.start]); recs = recs(order);
+for ii = 2:numel(recs)      % recordings without sync_messages share the folder time: +1 s each
+    if recs(ii).datOnly && recs(ii).start <= recs(ii-1).start
+        recs(ii).start = recs(ii-1).start + seconds(1);
+    end
+end
 
 %% 2. Recordings still being written
 growing = false(1, numel(recs));
@@ -99,12 +133,11 @@ end
 %% 3. Sessions: existing ones in the output folder, new days numbered by date
 sess = dir(fullfile(outputFolder, [subject '_*_sess*']));
 sess = sess([sess.isdir]);
-sessDay = {}; sessNum = [];
+sessDay = cell(1, 0); sessNum = zeros(1, 0);
 for kk = 1:numel(sess)
     tok = regexp(sess(kk).name, ['^' regexptranslate('escape', subject) '_(\d{6})_sess(\d+)$'], 'tokens', 'once');
     if ~isempty(tok), sessDay{end+1} = tok{1}; sessNum(end+1) = str2double(tok{2}); end %#ok<AGROW>
 end
-lastDay = ""; if ~isempty(sessDay), lastDay = sort(string(sessDay)); lastDay = lastDay(end); end   % yymmdd sorts as text
 
 n = numel(recs);
 status = repmat({''}, n, 1); destination = repmat({''}, n, 1);
@@ -114,18 +147,22 @@ for ii = 1:n
     recName{ii} = sprintf('%s_%s_%s', subject, dayStr{ii}, char(recs(ii).start, 'HHmmss'));
     s = find(strcmp(sessDay, dayStr{ii}), 1);
     if isempty(s)
-        if strlength(lastDay) > 0 && string(dayStr{ii}) < lastDay && ~p.Results.allowOutOfOrder
-            status{ii} = sprintf('skipped: day %s is earlier than existing sessions (use allowOutOfOrder)', dayStr{ii});
+        % numbers follow the date order (yymmdd sorts as text): next number after the previous day
+        num = max([0 sessNum(string(sessDay) < string(dayStr{ii}))]) + 1;
+        nextNum = min(sessNum(string(sessDay) > string(dayStr{ii})));
+        if ~isempty(nextNum) && num >= nextNum
+            status{ii} = sprintf('skipped: no free session number for day %s (sess%d is the next day)', dayStr{ii}, nextNum);
             continue
         end
-        sessDay{end+1} = dayStr{ii}; sessNum(end+1) = max([0 sessNum]) + 1; %#ok<AGROW>
+        sessDay{end+1} = dayStr{ii}; sessNum(end+1) = num; %#ok<AGROW>
         s = numel(sessDay);
-        lastDay = sort(string(sessDay)); lastDay = lastDay(end);
     end
     sessFolder = fullfile(outputFolder, sprintf('%s_%s_sess%d', subject, dayStr{ii}, sessNum(s)));
     destination{ii} = fullfile(sessFolder, recName{ii});
     if isfile(fullfile(destination{ii}, '.import_complete'))
         status{ii} = 'already imported';
+    elseif recs(ii).datOnly && ~isempty(sameSize(sessFolder, recs(ii).datBytes))
+        status{ii} = ['skipped: same size as ' sameSize(sessFolder, recs(ii).datBytes) ' (probably already imported)'];
     elseif growing(ii)
         status{ii} = 'skipped: still recording (.dat is growing)';
     elseif isfolder(destination{ii})
@@ -143,8 +180,9 @@ fprintf('\n%s: %d recording(s) found, files will be %s\n', subject, n, actionDon
 for ii = 1:n
     dest = '-';
     if ~isempty(destination{ii}), dest = erase(destination{ii}, [outputFolder filesep]); end
-    fprintf('  %s  %-45s <- %s\n      %s\n', char(recs(ii).start, 'yyyy-MM-dd HH:mm:ss'), dest, ...
-        erase(recs(ii).source, [fileparts(fileparts(recs(ii).node)) filesep]), status{ii});
+    note = ''; if recs(ii).datOnly, note = '  [only continuous.dat: time from folder name]'; end
+    fprintf('  %s  %-45s <- %s\n      %s%s\n', char(recs(ii).start, 'yyyy-MM-dd HH:mm:ss'), dest, ...
+        erase(recs(ii).source, [fileparts(fileparts(recs(ii).node)) filesep]), status{ii}, note);
 end
 if dryRun
     fprintf('Dry run: nothing was changed.\n');
@@ -198,20 +236,32 @@ t.TimeZone = 'local';
 t.TimeZone = '';                           % plain local time
 end
 
+function name = sameSize(sessFolder, bytes)
+% name of a recording in sessFolder whose amplifier.dat has this size ('' if none)
+name = '';
+d = dir(fullfile(sessFolder, '*', 'amplifier.dat'));
+d = d([d.bytes] == bytes);
+if ~isempty(d), [~, name] = fileparts(d(1).folder); end
+end
+
 function s = datSize(recFolder)
 d = dir(fullfile(recFolder, 'continuous', '*', 'continuous.dat'));
 s = sum([d.bytes]);
 end
 
 function transferRecording(r, dest, doMove)
-info = jsondecode(fileread(fullfile(r.source, 'structure.oebin')));
-cont = info.continuous;
-if iscell(cont), cont = cont{1}; end
-if numel(cont) > 1
-    warning('importRecordings:streams', '%d continuous streams in %s; only the first (%s) is imported.', ...
-        numel(cont), r.source, cont(1).folder_name);
+if r.datOnly
+    streamFolder = r.streamFolder;
+else
+    info = jsondecode(fileread(fullfile(r.source, 'structure.oebin')));
+    cont = info.continuous;
+    if iscell(cont), cont = cont{1}; end
+    if numel(cont) > 1
+        warning('importRecordings:streams', '%d continuous streams in %s; only the first (%s) is imported.', ...
+            numel(cont), r.source, cont(1).folder_name);
+    end
+    streamFolder = fullfile(r.source, 'continuous', strip(cont(1).folder_name, 'right', '/'));
 end
-streamFolder = fullfile(r.source, 'continuous', strip(cont(1).folder_name, 'right', '/'));
 if ~isfile(fullfile(streamFolder, 'continuous.dat'))
     error('Missing continuous.dat in %s', streamFolder);
 end
@@ -223,8 +273,8 @@ files = {fullfile(streamFolder, 'continuous.dat'), 'amplifier.dat', true, false
     fullfile(streamFolder, 'timestamps.npy'), 'timestamps_amplifier.npy', false, false
     fullfile(streamFolder, 'continuous.xml'), 'continuous.xml', false, false
     fullfile(streamFolder, 'continuous.nrs'), 'continuous.nrs', false, false
-    fullfile(r.source, 'structure.oebin'), 'structure.oebin', true, false
-    fullfile(r.source, 'sync_messages.txt'), 'sync_messages.txt', true, false};
+    fullfile(r.source, 'structure.oebin'), 'structure.oebin', ~r.datOnly, false
+    fullfile(r.source, 'sync_messages.txt'), 'sync_messages.txt', ~r.datOnly, false};
 for f = {'text', 'timestamps', 'sample_numbers'}     % text messages (MessageCenter)
     files(end+1, :) = {fullfile(r.source, 'events', 'MessageCenter', [f{1} '.npy']), [f{1} '_messages.npy'], false, false}; %#ok<AGROW>
 end
@@ -275,6 +325,7 @@ end
 
 fid = fopen(fullfile(dest, '.import_complete'), 'w');
 fprintf(fid, 'source: %s\nimported: %s\n', r.source, char(datetime('now')));
+if r.datOnly, fprintf(fid, 'start time: from folder name (no structure.oebin/sync_messages.txt)\n'); end
 fclose(fid);
 end
 
