@@ -27,6 +27,12 @@ function deleted = delete_amplifier_files(rootDir, varargin)
 %                       one of these names is touched (anywhere in the path,
 %                       also above rootDir). Default {'unindexedSubjects',
 %                       'unindexSession'}. Use {} to disable.
+%   maxDepth            Deepest level of session folders below rootDir
+%                       (0: rootDir is a session; 1: rootDir is a subject
+%                       folder; 2: e.g. Y:\ with Y:\subject\session). Only
+%                       these levels are searched (amplifier*.dat one level
+%                       deeper), so Kilosort/phy folders are not scanned.
+%                       Default 3.
 %
 % OUTPUT
 %   deleted     Cell with the full paths of the deleted files.
@@ -37,6 +43,7 @@ p = inputParser;
 addParameter(p, 'confirm', true, @islogical);
 addParameter(p, 'removeOriginalDat', false, @islogical);
 addParameter(p, 'excludeFolders', {'unindexedSubjects', 'unindexSession'}, @iscellstr);
+addParameter(p, 'maxDepth', 3, @(x) isnumeric(x) && isscalar(x) && x >= 0);
 parse(p, varargin{:});
 
 deleted = {};
@@ -47,15 +54,19 @@ excl = p.Results.excludeFolders;
 isExcl = @(f) any(ismember(regexp(f, '[\\/]', 'split'), excl));
 nExcl = 0;
 
+% search only the levels where sessions (and their recording subfolders) can be
+maxDepth = p.Results.maxDepth;
+fprintf('Searching %s (sessions up to %d level(s) below)...\n', rootDir, maxDepth);
+[merge, nEx] = findAtLevels(rootDir, '*.MergePoints.events.mat', 0:maxDepth, isExcl); nExcl = nExcl + nEx;
+fprintf('   %d session(s) with MergePoints\n', numel(merge));
+[allDat, nEx] = findAtLevels(rootDir, 'amplifier*.dat', 1:maxDepth+1, isExcl); nExcl = nExcl + nEx;
+fprintf('   %d amplifier*.dat\n', numel(allDat));
+
 % 1. amplifier*.dat of subfolders covered by a concatenated session
-allDat = dir(fullfile(rootDir, '**', 'amplifier*.dat'));
-ex = arrayfun(@(f) isExcl(f.folder), allDat); nExcl = nExcl + sum(ex); allDat(ex) = [];
 if isempty(allDat)
     fprintf('No amplifier*.dat files found in %s\n', rootDir);
 else
     allDatPath = arrayfun(@(f) fullfile(f.folder, f.name), allDat, 'UniformOutput', false);
-    merge = dir(fullfile(rootDir, '**', '*.MergePoints.events.mat'));
-    merge(arrayfun(@(f) isExcl(f.folder), merge)) = [];
     for kk = 1:numel(merge)
         basepath = merge(kk).folder;
         sessionName = erase(merge(kk).name, '.MergePoints.events.mat');
@@ -83,8 +94,8 @@ end
 
 % 2. sessionName_original.dat, if sessionName.dat exists
 if p.Results.removeOriginalDat
-    orig = dir(fullfile(rootDir, '**', '*_original.dat'));
-    ex = arrayfun(@(f) isExcl(f.folder), orig); nExcl = nExcl + sum(ex); orig(ex) = [];
+    [orig, nEx] = findAtLevels(rootDir, '*_original.dat', 0:maxDepth, isExcl); nExcl = nExcl + nEx;
+    fprintf('   %d *_original.dat\n', numel(orig));
     keptOrig = {};
     for kk = 1:numel(orig)
         sessionName = erase(orig(kk).name, '_original.dat');
@@ -132,4 +143,17 @@ for kk = 1:numel(toDelete)
 end
 deleted = toDelete;
 fprintf('%d file(s) deleted, %.1f GB freed.\n', numel(deleted), bytes/1e9);
+end
+
+%% ------------------------------------------------------------------------
+function [d, nExcl] = findAtLevels(rootDir, pattern, levels, isExcl)
+% files matching pattern exactly 'levels' folders below rootDir (no full recursion)
+d = dir(fullfile(rootDir, pattern)); d = d([]);
+for lv = levels
+    stars = repmat({'*'}, 1, lv);
+    d = [d; dir(fullfile(rootDir, stars{:}, pattern))]; %#ok<AGROW>
+end
+d = d(~[d.isdir]);
+ex = arrayfun(@(f) isExcl(f.folder), d);
+nExcl = sum(ex); d(ex) = [];
 end
